@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-  <!-- ▼▼▼ CAMBIA SOLO ESTAS DOS LÍNEAS (entre las comillas) ▼▼▼ -->
   <script>
 // Pon aquí tus datos de Supabase (o genera este archivo con: node generar-config.mjs).
 // Solo la clave pública (publishable o anon). NUNCA la secret / service_role.
@@ -10,7 +9,6 @@ window.APP_CONFIG = {
   SUPABASE_ANON_KEY: 'sb_publishable_9X2t7wTfA1qMltldro1W3w_XYO11FqF'
 };
   </script>
-  <!-- ▲▲▲ No necesitas tocar nada más ▲▲▲ -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>S de Coco - Calculadora</title>
@@ -93,7 +91,7 @@ dialog::backdrop, #ticket-capa { background: rgba(40, 30, 20, .55); }
 .ticket dl { display: grid; grid-template-columns: auto 1fr; gap: .15rem .8rem; margin: 0; }
 .ticket dt { font-weight: 700; }
 .ticket dd { margin: 0; overflow-wrap: anywhere; }
-.ticket-botones { display: flex; gap: .5rem; justify-content: center; margin-top: 1rem; }
+.ticket-botones { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin-top: 1rem; }
 
 #aviso { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2rem); background: var(--texto); color: #fff; padding: .7rem 1rem; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 30; }
 #aviso.visible { opacity: 1; }
@@ -238,8 +236,9 @@ const App = {
       App.todo(() => App.db.from('client_types').select('*').order('nombre').order('id')),
       App.todo(() => App.db.from('client_prices').select('*').order('id'))
     ]);
+    const tam = v => (parseFloat(v.nombre) || 0) * (/\d\s*(l|kg)\b/i.test(v.nombre) ? 1000 : 1);
     productos.forEach(p => p.product_variants.sort((a, b) =>
-      a.nombre.localeCompare(b.nombre, 'es', { numeric: true })));
+      tam(a) - tam(b) || a.nombre.localeCompare(b.nombre, 'es', { numeric: true })));
     const mapa = new Map(precios.map(p => [p.client_type_id + '|' + p.variant_id, p]));
     return {
       productos, tipos,
@@ -314,6 +313,67 @@ const App = {
 };
 </script>
   <script>
+/* Carga única del catálogo real de S de Coco. Precios base -> tipo "Minorista". */
+(() => {
+  const tres = (a, b, c) => [['1 kg', a], ['500 g', b], ['100 g', c]];
+  const sabores = ['de Coco', 'Fresa-Coco', 'Piña-Coco', 'Café-Coco', 'Cappuccino-Coco'];
+  const CATALOGO = [
+    ['Aceite de Coco Extra Virgen Artesanal', 'Aceites', [['1 L', 600], ['500 ml', 270], ['400 ml', 250], ['250 ml', 170], ['113 ml', 110]]],
+    ['Aceite de Coco Cosmético Artesanal', 'Aceites', [['1 L', 220], ['500 ml', 110], ['250 ml', 80], ['113 ml', 50]]],
+    ['Aceite de Coco con Romero', 'Aceites', [['500 ml', 350], ['250 ml', 180], ['125 ml', 100]]],
+    ['Carbón Activado de Coco Artesanal', 'Carbón', [['1 kg', 200], ['500 g', 100], ['250 ml', 50]]],
+    ['Mezcal Reposado en Coco / Espadín', 'Mezcales', [['750 ml', 400], ['250 ml', 150]]],
+    ...sabores.map(s => ['Mezcal ' + s, 'Mezcales', [['1000 ml', 200], ['500 ml', 120]]]),
+    ['Crema de Coco', 'Alimentos', [['1 L', 60]]],
+    ['Coco Rallado', 'Alimentos', [['1 kg', 40]]],
+    ['Coco Rallado Deshidratado', 'Alimentos', tres(100, 50, 15)],
+    ['Harina de Coco', 'Alimentos', tres(100, 50, 20)],
+    ['Platanitos Fritos con Coco', 'Alimentos', tres(100, 60, 15)]
+  ];
+  // Productos de ejemplo (se reconocen por nombre y descripción originales)
+  const EJEMPLOS = ['Aceite de coco|Aceite de coco virgen', 'Agua de coco|Agua de coco natural',
+    'Coco rallado|Coco rallado sin azúcar'];
+  const igual = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const esEjemplo = p => EJEMPLOS.includes(p.nombre + '|' + p.descripcion);
+
+  App.faltaCatalogo = productos =>
+    CATALOGO.some(([n]) => !productos.some(p => !esEjemplo(p) && igual(p.nombre, n)));
+
+  App.cargarCatalogo = async () => {
+    if (!confirm('Se cargarán tus productos con precio Minorista y se quitarán los 3 de ejemplo. ¿Continuar?')) return;
+    let cat = await App.catalogo();
+
+    for (const p of cat.productos.filter(esEjemplo)) {
+      await App.pedir(App.db.from('products').delete().eq('id', p.id).select());
+    }
+    for (const [nombre, categoria, vars] of CATALOGO) {
+      if (cat.productos.some(p => !esEjemplo(p) && igual(p.nombre, nombre))) continue;
+      await App.pedir(App.db.rpc('save_product', {
+        p_id: null, p_nombre: nombre, p_categoria: categoria, p_descripcion: '',
+        p_variants: vars.map(([v]) => ({ id: '', nombre: v, unidad: v.split(' ')[1] }))
+      }));
+    }
+
+    let tipo = cat.tipos.find(t => igual(t.nombre, 'Minorista'));
+    if (!tipo) [tipo] = await App.pedir(App.db.from('client_types').insert({ nombre: 'Minorista' }).select());
+
+    // Solo pone precios que falten: no pisa los que ya hayas cambiado
+    cat = await App.catalogo();
+    for (const [nombre, , vars] of CATALOGO) {
+      const prod = cat.productos.find(p => igual(p.nombre, nombre));
+      for (const [vn, precio] of vars) {
+        const v = prod?.product_variants.find(x => igual(x.nombre, vn));
+        if (!v || cat.precio(tipo.id, v.id)) continue;
+        await App.pedir(App.db.from('client_prices').upsert(
+          { client_type_id: tipo.id, variant_id: v.id, precio }, { onConflict: 'client_type_id,variant_id' }).select());
+      }
+    }
+    App.aviso('Catálogo cargado');
+    await App.ir();
+  };
+})();
+</script>
+  <script>
 /* Sección Productos: lista para todos; alta, edición y borrado solo admin. */
 (() => {
   const { h } = App;
@@ -325,6 +385,8 @@ const App = {
         h('h2', {}, 'Productos'),
         App.botonAdmin('+ Nuevo producto', () => formulario(), 'primario')),
       !App.esAdmin() && h('p', { class: 'suave' }, 'Vista de solo lectura. Consulta los precios en la pestaña Clientes.'),
+      App.esAdmin() && App.faltaCatalogo(productos) && h('button', { type: 'button', class: 'primario ancho',
+        style: 'margin-bottom:1rem', onclick: e => App.accion(e.target, App.cargarCatalogo) }, 'Cargar mi catálogo de S de Coco'),
       h('div', { class: 'rejilla' }, productos.map(tarjeta)),
       !productos.length && h('p', {}, 'Todavía no hay productos.')
     ];
@@ -541,21 +603,15 @@ const App = {
   const hoy = () => { const d = new Date(); return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`; };
   const ahora = () => { const d = new Date(); return `${dos(d.getHours())}:${dos(d.getMinutes())}`; };
 
-  // Única preferencia local: el último nombre usado (por usuario).
-  const claveNombre = () => 'sdecoco:nombre:' + App.perfil.id;
-  const leerNombre = () => { try { return localStorage.getItem(claveNombre()) || ''; } catch { return ''; } };
-  const recordar = n => { try { localStorage.setItem(claveNombre(), n); } catch { /* sin almacenamiento */ } };
-
   /** fecha/hora en null = "usar la actual" hasta que el usuario las cambie. */
   App.reiniciarPedido = () => {
-    borrador = { nombre: null, fecha: null, hora: null, tipo: '', notas: '', descuento: '', lineas: [] };
+    borrador = { nombre: '', fecha: null, hora: null, tipo: '', notas: '', descuento: '', lineas: [] };
   };
   App.reiniciarPedido();
 
   App.secciones.pedido = async () => {
     const cat = await App.catalogo();
     const b = borrador;
-    if (b.nombre === null) b.nombre = leerNombre();
     if (!cat.tipos.some(t => t.id === b.tipo)) b.tipo = '';
     b.lineas = b.lineas.filter(l => cat.variantes.some(v => v.id === l.id));
 
@@ -638,9 +694,24 @@ const App = {
       pintarTotales();
     }
 
+    /** Copia el pedido como texto, sin guardarlo. */
+    function copiar() {
+      const t = totales();
+      if (!b.tipo || !b.lineas.length || !t.completo || !t.pctValido) {
+        return App.aviso('Elige el tipo de cliente y agrega productos válidos antes de copiar.', true);
+      }
+      App.copiar(App.textoPedido({
+        ordered_by: b.nombre.trim(),
+        client_type_name: cat.tipos.find(x => x.id === b.tipo).nombre,
+        order_date: b.fecha || hoy(), order_time: b.hora || ahora(), notes: b.notas.trim(),
+        subtotal: t.sub / 100, discount_pct: t.pct, total: t.total / 100,
+        order_items: t.filas.map(f => ({ product_name: f.v.producto, variant_name: f.v.nombre,
+          quantity: Number(f.l.cantidad), unit_price: f.p.precio, line_subtotal: f.importe / 100 }))
+      }));
+    }
+
     function generar(e) {
       const t = totales();
-      if (!b.nombre.trim()) return App.aviso('Escribe el nombre de quien realiza el pedido.', true);
       if (!b.tipo) return App.aviso('Selecciona el tipo de cliente.', true);
       if (!b.lineas.length) return App.aviso('Agrega al menos un producto.', true);
       if (!t.completo) return App.aviso('Revisa las líneas: hay cantidades no válidas o productos sin precio.', true);
@@ -649,7 +720,7 @@ const App = {
       App.accion(e.target, async () => {
         const id = await App.pedir(App.db.rpc('create_order', {
           p_client_type_id: b.tipo,
-          p_ordered_by: b.nombre.trim(),
+          p_ordered_by: b.nombre.trim() || App.SIN_NOMBRE,
           p_date: b.fecha || hoy(),
           p_time: b.hora || ahora(),
           p_notes: b.notas,
@@ -660,7 +731,6 @@ const App = {
           if (/precios cambiaron|sin precio/i.test(err.message)) await App.ir();
           throw err;
         });
-        recordar(b.nombre.trim());
         App.reiniciarPedido();
         App.aviso('Pedido guardado');
         await App.ir();
@@ -684,6 +754,7 @@ const App = {
         h('button', { type: 'button', class: 'peligro', onclick: () => {
           if (b.lineas.length && confirm('¿Vaciar el pedido?')) { b.lineas = []; b.descuento = ''; descuento.value = ''; pintarLineas(); }
         } }, 'Vaciar pedido'),
+        h('button', { type: 'button', onclick: copiar }, 'Copiar texto'),
         h('button', { type: 'button', class: 'primario', onclick: generar }, 'Generar ticket')));
 
     pintarOpciones();
@@ -693,7 +764,7 @@ const App = {
       h('div', { class: 'encabezado' }, h('h2', {}, 'Nuevo pedido')),
       h('div', { class: 'pedido' },
         h('section', { class: 'tarjeta' },
-          h('label', {}, 'Nombre de quien realiza el pedido', campo('nombre', { autocomplete: 'off' })),
+          h('label', {}, 'Nombre del cliente (opcional)', campo('nombre', { autocomplete: 'off' })),
           h('div', { class: 'dos' }, h('label', {}, 'Fecha', fecha), h('label', {}, 'Hora', hora)),
           h('label', {}, 'Tipo de cliente', tipoSelect),
           h('label', {}, 'Notas (opcional)', campo('notas', { tag: 'textarea' })),
@@ -714,6 +785,126 @@ const App = {
   const fecha = f => f.split('-').reverse().join('/');
   const moneda = n => App.dinero(App.centavos(n));
 
+  App.SIN_NOMBRE = 'Sin nombre';
+  const conNombre = o => o.ordered_by && o.ordered_by !== App.SIN_NOMBRE;
+
+  /** Datos del encabezado del ticket. */
+  const datos = o => [
+    o.folio && ['Folio', o.folio],
+    conNombre(o) && ['Cliente', o.ordered_by],
+    ['Tipo de cliente', o.client_type_name],
+    ['Fecha', fecha(o.order_date)],
+    ['Hora', o.order_time.slice(0, 5)]
+  ].filter(Boolean);
+
+  const resumen = o => [
+    `Subtotal: ${moneda(o.subtotal)}`,
+    `Descuento (${Number(o.discount_pct)}%): −${App.dinero(App.centavos(o.subtotal) - App.centavos(o.total))}`
+  ];
+
+  App.textoPedido = o => [
+    'S de Coco - Calculadora',
+    ...datos(o).map(([k, v]) => `${k}: ${v}`),
+    '',
+    ...o.order_items.map(i => `${Number(i.quantity)} x ${i.product_name} ${i.variant_name} (${moneda(i.unit_price)}) = ${moneda(i.line_subtotal)}`),
+    '',
+    ...resumen(o),
+    `TOTAL: ${moneda(o.total)}`,
+    ...(o.notes ? ['', `Notas: ${o.notes}`] : [])
+  ].join('\n');
+
+  App.copiar = async texto => {
+    try {
+      await navigator.clipboard.writeText(texto);
+    } catch {
+      // Respaldo para navegadores sin acceso al portapapeles
+      const t = h('textarea', {}, texto);
+      document.body.append(t);
+      t.select();
+      const ok = document.execCommand('copy');
+      t.remove();
+      if (!ok) return App.aviso('No se pudo copiar el texto.', true);
+    }
+    App.aviso('Texto copiado');
+  };
+
+  /** Dibuja el ticket en un canvas y lo descarga como JPG (sin librerías). */
+  function descargarJPG(o) {
+    const ANCHO = 600, M = 28, UTIL = ANCHO - M * 2;
+    const ctx = document.createElement('canvas').getContext('2d');
+    const ops = [];
+    let y = M;
+
+    const fuente = (tam, negrita) => `${negrita ? 'bold ' : ''}${tam}px system-ui, sans-serif`;
+    // Parte un texto largo en renglones que quepan en el ancho
+    function renglones(texto, tam, negrita) {
+      ctx.font = fuente(tam, negrita);
+      const salida = [];
+      for (const parrafo of String(texto).split('\n')) {
+        let actual = '';
+        for (const palabra of parrafo.split(' ')) {
+          const prueba = actual ? actual + ' ' + palabra : palabra;
+          if (ctx.measureText(prueba).width <= UTIL) { actual = prueba; continue; }
+          if (actual) salida.push(actual);
+          actual = '';
+          for (const letra of palabra) {
+            if (ctx.measureText(actual + letra).width > UTIL) { salida.push(actual); actual = ''; }
+            actual += letra;
+          }
+        }
+        salida.push(actual);
+      }
+      return salida;
+    }
+    function texto(valor, { tam = 18, negrita = false, al = 'left' } = {}) {
+      const x = al === 'right' ? ANCHO - M : al === 'center' ? ANCHO / 2 : M;
+      for (const r of renglones(valor, tam, negrita)) {
+        y += tam * 1.4;
+        ops.push({ r, x, y, al, f: fuente(tam, negrita) });
+      }
+    }
+    const raya = () => { y += 14; ops.push({ raya: true, y }); };
+
+    texto('S de Coco - Calculadora', { tam: 26, negrita: true, al: 'center' });
+    raya();
+    datos(o).forEach(([k, v]) => texto(`${k}: ${v}`));
+    raya();
+    o.order_items.forEach(i => {
+      texto(`${i.product_name} · ${i.variant_name}`, { negrita: true });
+      texto(`${Number(i.quantity)} x ${moneda(i.unit_price)} = ${moneda(i.line_subtotal)}`, { al: 'right' });
+    });
+    raya();
+    resumen(o).forEach(r => texto(r, { al: 'right' }));
+    texto(`Total: ${moneda(o.total)}`, { tam: 28, negrita: true, al: 'right' });
+    if (o.notes) { raya(); texto(`Notas: ${o.notes}`); }
+
+    const lienzo = ctx.canvas;
+    const escala = Math.min(2, 16000 / (y + M)); // tickets muy largos: evita el límite del canvas
+    lienzo.width = ANCHO * escala;
+    lienzo.height = (y + M) * escala;
+    ctx.scale(escala, escala);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, ANCHO, y + M);
+    ctx.fillStyle = ctx.strokeStyle = '#000';
+    ctx.setLineDash([5, 4]);
+    for (const op of ops) {
+      if (op.raya) { ctx.beginPath(); ctx.moveTo(M, op.y); ctx.lineTo(ANCHO - M, op.y); ctx.stroke(); continue; }
+      ctx.font = op.f;
+      ctx.textAlign = op.al;
+      ctx.fillText(op.r, op.x, op.y);
+    }
+
+    lienzo.toBlob(blob => {
+      if (!blob) return App.aviso('No se pudo crear la imagen.', true);
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: `${o.folio}.jpg` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }, 'image/jpeg', 0.92);
+  }
+
   App.secciones.historial = async () => {
     const lista = h('div', { class: 'rejilla' });
     let cargados = 0;
@@ -726,7 +917,7 @@ const App = {
       mas.hidden = filas.length < PAGINA;
       lista.append(...filas.map(o => h('article', { class: 'tarjeta' },
         h('h3', {}, o.folio),
-        h('p', {}, `${o.ordered_by} · ${o.client_type_name}`),
+        h('p', {}, [conNombre(o) && o.ordered_by, o.client_type_name].filter(Boolean).join(' · ')),
         h('p', { class: 'suave' }, `${fecha(o.order_date)} ${o.order_time.slice(0, 5)}`),
         h('p', { class: 'total' }, moneda(o.total)),
         h('button', { type: 'button', onclick: e => App.accion(e.target, () => App.verTicket(o.id)) },
@@ -757,12 +948,7 @@ const App = {
     const capa = App.$('#ticket-capa');
     capa.replaceChildren(h('article', { class: 'ticket' },
       h('h1', {}, 'S de Coco - Calculadora'),
-      h('dl', {},
-        dato('Folio', o.folio),
-        dato('Realizó el pedido', o.ordered_by),
-        dato('Tipo de cliente', o.client_type_name),
-        dato('Fecha', fecha(o.order_date)),
-        dato('Hora', o.order_time.slice(0, 5))),
+      h('dl', {}, datos(o).flatMap(([k, v]) => dato(k, v))),
       h('table', {},
         h('thead', {}, h('tr', {}, h('th', {}, 'Producto'), h('th', { class: 'num' }, 'Cant.'),
           h('th', { class: 'num' }, 'P. unit.'), h('th', { class: 'num' }, 'Subtotal'))),
@@ -777,7 +963,9 @@ const App = {
         h('div', { class: 'total' }, `Total: ${moneda(o.total)}`)),
       o.notes && h('p', {}, h('strong', {}, 'Notas: '), o.notes),
       h('div', { class: 'ticket-botones' },
-        h('button', { type: 'button', class: 'primario', onclick: () => window.print() }, 'Imprimir'),
+        h('button', { type: 'button', class: 'primario', onclick: () => descargarJPG(o) }, 'Descargar JPG'),
+        h('button', { type: 'button', onclick: () => App.copiar(App.textoPedido(o)) }, 'Copiar texto'),
+        h('button', { type: 'button', onclick: () => window.print() }, 'Imprimir'),
         h('button', { type: 'button', onclick: App.cerrarTicket }, 'Cerrar'))));
     capa.hidden = false;
     document.body.classList.add('con-ticket');
