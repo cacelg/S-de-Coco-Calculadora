@@ -97,6 +97,35 @@ dialog::backdrop, #ticket-capa { background: rgba(40, 30, 20, .55); }
 #aviso.visible { opacity: 1; }
 #aviso.error { background: var(--rojo); }
 
+/* Pantalla de pedido */
+.pedido > div { min-width: 0; }
+.pedido details summary { cursor: pointer; font-weight: 600; color: var(--verde-osc); padding: .4rem 0; margin-bottom: .5rem; }
+.grupo { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 14px; margin-top: 1rem; overflow: hidden; }
+.grupo header { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .7rem 1rem; background: #f3efe7; }
+.grupo h3 { font-size: 1rem; }
+.variante { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; padding: .6rem 1rem; border-top: 1px solid var(--borde); }
+.precio { color: #3d6b4e; font-weight: 700; }
+.precio.falta { color: var(--ambar); font-weight: 400; font-size: .85rem; }
+.stepper { display: flex; border: 1px solid var(--borde); border-radius: 8px; overflow: hidden; }
+.stepper button { border: 0; border-radius: 0; background: #f3efe7; width: 32px; padding: 0; min-height: 38px; font-weight: 800; }
+.stepper input { width: 44px; margin: 0; border: 0; border-radius: 0; text-align: center; min-height: 38px; padding: 0; -moz-appearance: textfield; appearance: textfield; }
+.stepper input::-webkit-inner-spin-button { -webkit-appearance: none; }
+.pedido button.primario { background: #3d6b4e; border-color: #3d6b4e; }
+.pedido button.cafe { background: #6f4e37; border-color: #6f4e37; color: #fff; font-weight: 600; }
+.resumen-titulo { display: flex; justify-content: space-between; align-items: center; margin-bottom: .6rem; }
+.chip { background: #f3ece4; color: var(--cafe); border-radius: 99px; padding: .15rem .7rem; font-size: .8rem; }
+.vacio { text-align: center; color: var(--suave); padding: 1.2rem 0; }
+.caja-totales { background: #f3efe7; border-radius: 10px; padding: .8rem 1rem; margin: .8rem 0; }
+.caja-totales > div { display: flex; align-items: center; gap: .6rem; padding: .25rem 0; }
+.caja-totales span:first-child { margin-right: auto; }
+.caja-totales input { width: 5rem; margin: 0; text-align: center; }
+.caja-totales .final { border-top: 1px solid var(--borde); margin-top: .4rem; padding-top: .7rem; font-size: 1.2rem; font-weight: 800; color: #3d6b4e; }
+.botones-pedido { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.botones-pedido .entero { grid-column: 1 / -1; }
+.ver-resumen { position: sticky; bottom: .6rem; width: 100%; margin-top: 1rem; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+@media (min-width: 860px) { .ver-resumen { display: none; } .resumen { position: sticky; top: 4rem; max-height: calc(100vh - 5rem); overflow: auto; } }
+@media (max-width: 420px) { .variante { grid-template-columns: 1fr auto; } .variante > div:first-child { grid-column: 1 / -1; } .variante > button { min-width: 6rem; } .stepper { justify-self: start; } }
+
 /* Impresión: solo el ticket */
 @media print {
   body { background: #fff; }
@@ -154,7 +183,6 @@ dialog::backdrop, #ticket-capa { background: rgba(40, 30, 20, .55); }
       <strong>🥥 S de Coco - Calculadora</strong>
       <div class="usuario">
         <span id="usuario-email"></span>
-        <span id="usuario-rol" class="etiqueta"></span>
         <button type="button" id="btn-equipo" hidden>Equipo</button>
         <button type="button" id="btn-salir">Cerrar sesión</button>
       </div>
@@ -183,7 +211,7 @@ const App = {
   actual: 'productos',
 
   $: sel => document.querySelector(sel),
-  esAdmin: () => App.perfil?.role === 'admin',
+  esAdmin: () => !!App.perfil, // sin roles: todo usuario puede hacer todo
 
   /** Crea elementos sin innerHTML (evita inyección de HTML). */
   h(tag, props = {}, ...hijos) {
@@ -609,41 +637,18 @@ const App = {
   };
   App.reiniciarPedido();
 
+  const sinAcentos = t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
   App.secciones.pedido = async () => {
     const cat = await App.catalogo();
     const b = borrador;
     if (!cat.tipos.some(t => t.id === b.tipo)) b.tipo = '';
     b.lineas = b.lineas.filter(l => cat.variantes.some(v => v.id === l.id));
+    const cantidades = {}; // cantidad elegida en cada fila del catálogo
+    let busqueda = '';
 
-    const campo = (clave, props) => h(props.tag || 'input', {
-      ...props, tag: null, value: b[clave] ?? '',
-      oninput: e => { b[clave] = e.target.value; }
-    });
-
-    const zona = h('section', { class: 'tarjeta' });
-    const selector = h('select', {});
-    const cantidad = h('input', { type: 'number', min: '0.001', step: 'any', value: '1', inputmode: 'decimal' });
-    const agregar = h('button', { type: 'button', class: 'primario ancho', onclick: () => {
-      if (!b.tipo) return App.aviso('Primero selecciona el tipo de cliente.', true);
-      const id = selector.value, q = Math.round(Number(cantidad.value) * 1000) / 1000;
-      if (!id || !cat.precio(b.tipo, id)) return App.aviso('Selecciona un producto con precio.', true);
-      if (!(q > 0)) return App.aviso('La cantidad debe ser mayor que 0.', true);
-      const linea = b.lineas.find(l => l.id === id);
-      if (linea) linea.cantidad = Math.round((Number(linea.cantidad) + q) * 1000) / 1000;
-      else b.lineas.push({ id, cantidad: q });
-      cantidad.value = '1';
-      pintarLineas();
-    } }, 'Añadir al pedido');
-
-    function pintarOpciones() {
-      selector.replaceChildren(
-        h('option', { value: '' }, b.tipo ? 'Elige un producto…' : 'Elige primero el tipo de cliente'),
-        ...cat.variantes.map(v => {
-          const p = b.tipo && cat.precio(b.tipo, v.id);
-          return h('option', { value: v.id, disabled: !p },
-            `${v.producto} · ${v.nombre} — ${p ? App.dinero(App.centavos(p.precio)) : 'Sin precio'}`);
-        }));
-    }
+    const redondear = n => Math.round(Number(n) * 1000) / 1000;
+    const nombreTipo = () => cat.tipos.find(t => t.id === b.tipo)?.nombre;
 
     /** Totales en centavos, con el mismo redondeo que create_order(). */
     function totales() {
@@ -664,60 +669,124 @@ const App = {
       return { filas, sub, desc, total: sub - desc, completo, pct, pctValido };
     }
 
-    const lineas = h('div'), resumen = h('div', { class: 'totales' });
-    const descuento = campo('descuento', { type: 'number', min: '0', max: '100', step: '0.01', placeholder: '0', inputmode: 'decimal' });
-    descuento.addEventListener('input', () => pintarTotales());
+    /* ---------- Catálogo ---------- */
+    const catalogo = h('div');
+
+    function filaVariante(p, v) {
+      const precio = b.tipo && cat.precio(b.tipo, v.id);
+      const input = h('input', { type: 'number', min: '0.001', step: 'any', inputmode: 'decimal',
+        value: String(cantidades[v.id] ?? 1), disabled: !precio, 'aria-label': `Cantidad de ${p.nombre} ${v.nombre}`,
+        oninput: e => { cantidades[v.id] = e.target.value; } });
+      const paso = d => {
+        const n = redondear((Number(input.value) || 0) + d);
+        if (n <= 0) return;
+        input.value = cantidades[v.id] = String(n);
+      };
+      return h('div', { class: 'variante' },
+        h('div', {},
+          h('strong', {}, v.nombre), ' ', h('small', {}, `(${v.unidad})`),
+          h('div', { class: precio ? 'precio' : 'precio falta' },
+            precio ? App.dinero(App.centavos(precio.precio)) : b.tipo ? 'Sin precio' : 'Elige tipo de cliente')),
+        h('div', { class: 'stepper' },
+          h('button', { type: 'button', disabled: !precio, 'aria-label': 'Restar', onclick: () => paso(-1) }, '−'),
+          input,
+          h('button', { type: 'button', disabled: !precio, 'aria-label': 'Sumar', onclick: () => paso(1) }, '+')),
+        h('button', { type: 'button', class: 'primario', disabled: !precio, onclick: () => {
+          const q = redondear(input.value);
+          if (!(q > 0)) return App.aviso('La cantidad debe ser mayor que 0.', true);
+          const linea = b.lineas.find(l => l.id === v.id);
+          if (linea) linea.cantidad = redondear(Number(linea.cantidad) + q);
+          else b.lineas.push({ id: v.id, cantidad: q });
+          input.value = cantidades[v.id] = '1';
+          pintarLineas();
+          App.aviso(`Añadido: ${p.nombre} ${v.nombre}`);
+        } }, 'Añadir'));
+    }
+
+    function pintarCatalogo() {
+      const palabras = sinAcentos(busqueda).split(/\s+/).filter(Boolean);
+      const grupos = cat.productos.map(p => {
+        const vs = p.product_variants.filter(v => {
+          const texto = sinAcentos(`${p.nombre} ${p.categoria || ''} ${v.nombre}`);
+          return palabras.every(x => texto.includes(x));
+        });
+        return vs.length ? h('section', { class: 'grupo' },
+          h('header', {}, h('h3', {}, p.nombre), h('small', {}, p.categoria || '')),
+          vs.map(v => filaVariante(p, v))) : null;
+      }).filter(Boolean);
+      catalogo.replaceChildren(...(grupos.length ? grupos : [h('p', { class: 'suave' }, 'No se encontraron productos.')]));
+    }
+
+    /* ---------- Resumen ---------- */
+    const lineas = h('div');
+    const chip = h('span', { class: 'chip' });
+    const vSub = h('strong'), vDesc = h('span', { class: 'suave' }), vTotal = h('span');
+    const flotante = h('button', { type: 'button', class: 'primario ver-resumen',
+      onclick: () => resumen.scrollIntoView({ behavior: 'smooth' }) });
+    const descuento = h('input', { type: 'number', min: '0', max: '100', step: '0.01', inputmode: 'decimal',
+      value: b.descuento || '0', 'aria-label': 'Descuento %',
+      onfocus: e => e.target.select(),
+      oninput: e => { b.descuento = e.target.value; pintarTotales(); } });
 
     function pintarTotales() {
       const t = totales();
       t.filas.forEach((f, i) => {
-        const celda = lineas.children[i]?.querySelector('strong');
+        const celda = lineas.children[i]?.querySelector('.importe');
         if (celda) celda.textContent = f.p ? App.dinero(f.importe) : '—';
       });
-      resumen.replaceChildren(
-        h('div', {}, `Subtotal: ${App.dinero(t.sub)}`),
-        h('div', {}, t.pctValido ? `Descuento (${t.pct}%): −${App.dinero(t.desc)}` : 'El descuento debe estar entre 0 y 100'),
-        h('div', { class: 'total' }, `Total: ${App.dinero(t.total)}`));
+      vSub.textContent = App.dinero(t.sub);
+      vDesc.textContent = t.pctValido ? `-${App.dinero(t.desc)}` : '0 a 100';
+      vTotal.textContent = App.dinero(t.total);
+      flotante.textContent = `Ver pedido (${b.lineas.length}) · ${App.dinero(t.total)}`;
+      flotante.hidden = !b.lineas.length;
     }
 
     function pintarLineas() {
+      chip.textContent = nombreTipo() || '';
+      chip.hidden = !b.tipo;
       lineas.replaceChildren(...totales().filas.map(({ l, v, p }) => h('div', { class: 'linea' },
         h('div', {}, `${v.producto} · ${v.nombre}`, h('br'),
           p ? h('small', {}, `${App.dinero(App.centavos(p.precio))} c/u`)
             : h('span', { class: 'etiqueta alerta' }, 'Sin precio para este cliente')),
         h('input', { type: 'number', min: '0.001', step: 'any', value: String(l.cantidad), 'aria-label': 'Cantidad',
           oninput: e => { l.cantidad = e.target.value; pintarTotales(); } }),
-        h('strong'),
+        h('strong', { class: 'importe' }),
         h('button', { type: 'button', class: 'peligro', title: 'Eliminar línea',
           onclick: () => { b.lineas = b.lineas.filter(x => x !== l); pintarLineas(); } }, '✕'))));
-      if (!b.lineas.length) lineas.replaceChildren(h('p', { class: 'suave' }, 'El pedido está vacío.'));
+      if (!b.lineas.length) lineas.replaceChildren(h('p', { class: 'vacio' },
+        'Aún no hay productos en el pedido.', h('br'), 'Añade variantes desde el catálogo.'));
       pintarTotales();
     }
 
-    /** Copia el pedido como texto, sin guardarlo. */
-    function copiar() {
+    /* ---------- Acciones ---------- */
+    function revisar() {
       const t = totales();
-      if (!b.tipo || !b.lineas.length || !t.completo || !t.pctValido) {
-        return App.aviso('Elige el tipo de cliente y agrega productos válidos antes de copiar.', true);
-      }
-      App.copiar(App.textoPedido({
-        ordered_by: b.nombre.trim(),
-        client_type_name: cat.tipos.find(x => x.id === b.tipo).nombre,
+      const error = !b.tipo ? 'Selecciona el tipo de cliente.'
+        : !b.lineas.length ? 'Agrega al menos un producto.'
+        : !t.completo ? 'Revisa las líneas: hay cantidades no válidas o productos sin precio.'
+        : !t.pctValido ? 'El descuento debe estar entre 0 y 100.' : '';
+      if (error) App.aviso(error, true);
+      return error ? null : t;
+    }
+
+    /** Copia el pedido como texto, sin guardarlo. */
+    function copiar(e) {
+      const t = revisar();
+      if (!t) return;
+      App.accion(e.target, () => App.copiar(App.textoPedido({
+        ordered_by: b.nombre.trim(), client_type_name: nombreTipo(),
         order_date: b.fecha || hoy(), order_time: b.hora || ahora(), notes: b.notas.trim(),
         subtotal: t.sub / 100, discount_pct: t.pct, total: t.total / 100,
         order_items: t.filas.map(f => ({ product_name: f.v.producto, variant_name: f.v.nombre,
           quantity: Number(f.l.cantidad), unit_price: f.p.precio, line_subtotal: f.importe / 100 }))
-      }));
+      })));
     }
 
-    function generar(e) {
-      const t = totales();
-      if (!b.tipo) return App.aviso('Selecciona el tipo de cliente.', true);
-      if (!b.lineas.length) return App.aviso('Agrega al menos un producto.', true);
-      if (!t.completo) return App.aviso('Revisa las líneas: hay cantidades no válidas o productos sin precio.', true);
-      if (!t.pctValido) return App.aviso('El descuento debe estar entre 0 y 100.', true);
-
-      App.accion(e.target, async () => {
+    /** Guarda en Historial; opcionalmente abre el ticket. */
+    function guardar(boton, conTicket) {
+      const t = revisar();
+      if (!t) return;
+      App.accion(boton, async () => {
         const id = await App.pedir(App.db.rpc('create_order', {
           p_client_type_id: b.tipo,
           p_ordered_by: b.nombre.trim() || App.SIN_NOMBRE,
@@ -725,54 +794,68 @@ const App = {
           p_time: b.hora || ahora(),
           p_notes: b.notas,
           p_discount: t.pct,
-          p_items: b.lineas.map(l => ({ variant_id: l.id, quantity: Math.round(Number(l.cantidad) * 1000) / 1000 })),
+          p_items: b.lineas.map(l => ({ variant_id: l.id, quantity: redondear(l.cantidad) })),
           p_expected_total: t.total / 100
         })).catch(async err => {
           if (/precios cambiaron|sin precio/i.test(err.message)) await App.ir();
           throw err;
         });
         App.reiniciarPedido();
-        App.aviso('Pedido guardado');
         await App.ir();
-        await App.verTicket(id);
+        App.aviso('Pedido guardado en Historial');
+        if (conTicket) await App.verTicket(id);
       });
     }
 
-    const tipoSelect = h('select', { onchange: e => { b.tipo = e.target.value; pintarOpciones(); pintarLineas(); } },
+    /* ---------- Armado de la pantalla ---------- */
+    const tipoSelect = h('select', { onchange: e => { b.tipo = e.target.value; pintarCatalogo(); pintarLineas(); } },
       h('option', { value: '' }, 'Selecciona…'),
       cat.tipos.map(t => h('option', { value: t.id }, t.nombre)));
     tipoSelect.value = b.tipo;
 
+    const campo = (clave, props, tag = 'input') => h(tag, { ...props, value: b[clave],
+      oninput: e => { b[clave] = e.target.value; } }, tag === 'textarea' ? b[clave] : null);
     const fecha = h('input', { type: 'date', value: b.fecha || hoy(), oninput: e => { b.fecha = e.target.value; } });
     const hora = h('input', { type: 'time', value: b.hora || ahora(), oninput: e => { b.hora = e.target.value; } });
 
-    zona.append(
-      h('h3', {}, 'Detalle del pedido'), lineas,
-      h('label', {}, 'Descuento % (opcional)', descuento),
-      resumen,
-      h('div', { class: 'acciones' },
-        h('button', { type: 'button', class: 'peligro', onclick: () => {
-          if (b.lineas.length && confirm('¿Vaciar el pedido?')) { b.lineas = []; b.descuento = ''; descuento.value = ''; pintarLineas(); }
-        } }, 'Vaciar pedido'),
-        h('button', { type: 'button', onclick: copiar }, 'Copiar texto'),
-        h('button', { type: 'button', class: 'primario', onclick: generar }, 'Generar ticket')));
+    const resumen = h('section', { class: 'tarjeta resumen' },
+      h('div', { class: 'resumen-titulo' }, h('h3', {}, 'Resumen del pedido'), chip),
+      lineas,
+      h('div', { class: 'caja-totales' },
+        h('div', {}, h('span', {}, 'Subtotal'), vSub),
+        h('div', {}, h('span', {}, 'Descuento (%)'), descuento, vDesc),
+        h('div', { class: 'final' }, h('span', {}, 'Total final'), vTotal)),
+      h('div', { class: 'botones-pedido' },
+        h('button', { type: 'button', class: 'primario entero', onclick: e => guardar(e.target, false) }, 'Guardar en Historial'),
+        h('button', { type: 'button', class: 'cafe', onclick: copiar }, 'Copiar para WhatsApp'),
+        h('button', { type: 'button', onclick: e => guardar(e.target, true) }, 'Crear ticket'),
+        h('button', { type: 'button', class: 'entero', onclick: () => {
+          if (b.lineas.length && confirm('¿Vaciar el pedido?')) {
+            b.lineas = []; b.descuento = ''; descuento.value = '0'; pintarLineas();
+          }
+        } }, 'Vaciar pedido')));
 
-    pintarOpciones();
+    pintarCatalogo();
     pintarLineas();
 
     return [
-      h('div', { class: 'encabezado' }, h('h2', {}, 'Nuevo pedido')),
+      h('h2', {}, 'Nuevo pedido'),
+      h('p', { class: 'suave' }, 'Selecciona el tipo de cliente para cargar automáticamente sus precios.'),
       h('div', { class: 'pedido' },
-        h('section', { class: 'tarjeta' },
-          h('label', {}, 'Nombre del cliente (opcional)', campo('nombre', { autocomplete: 'off' })),
-          h('div', { class: 'dos' }, h('label', {}, 'Fecha', fecha), h('label', {}, 'Hora', hora)),
-          h('label', {}, 'Tipo de cliente', tipoSelect),
-          h('label', {}, 'Notas (opcional)', campo('notas', { tag: 'textarea' })),
-          h('h3', {}, 'Agregar producto'),
-          h('label', {}, 'Producto y tamaño', selector),
-          h('label', {}, 'Cantidad', cantidad),
-          agregar),
-        zona)
+        h('div', {},
+          h('section', { class: 'tarjeta' },
+            h('label', {}, 'Tipo de cliente', tipoSelect),
+            h('label', {}, 'Buscar producto o variante',
+              h('input', { type: 'search', placeholder: 'Ej. aceite, 500 ml, mezcal, rallado...',
+                oninput: e => { busqueda = e.target.value; pintarCatalogo(); } })),
+            h('details', {},
+              h('summary', {}, 'Cliente, fecha, hora y notas (opcional)'),
+              h('label', {}, 'Nombre del cliente (opcional)', campo('nombre', { autocomplete: 'off' })),
+              h('div', { class: 'dos' }, h('label', {}, 'Fecha', fecha), h('label', {}, 'Hora', hora)),
+              h('label', {}, 'Notas (opcional)', campo('notas', {}, 'textarea')))),
+          catalogo),
+        resumen),
+      flotante
     ];
   };
 })();
@@ -974,7 +1057,7 @@ const App = {
 })();
 </script>
   <script>
-/* Equipo (solo admin): miembros, roles e invitaciones. */
+/* Equipo (solo admin): miembros e invitaciones. */
 (() => {
   const { h } = App;
 
@@ -988,25 +1071,12 @@ const App = {
     if (num !== App.sesionNum) return;
 
     const email = h('input', { type: 'email', required: true });
-    const rol = h('select', {}, h('option', { value: 'vendedor' }, 'Vendedor'), h('option', { value: 'admin' }, 'Administrador'));
-
     App.abrirModal(
       h('h2', {}, 'Equipo'),
-      miembros.map(m => {
-        const sel = h('select', { 'aria-label': 'Rol de ' + m.email, disabled: m.id === App.perfil.id,
-          onchange: e => App.accion(e.target, async () => {
-            try {
-              await App.pedir(App.db.rpc('set_member_role', { p_user: m.id, p_role: e.target.value }));
-              App.aviso('Rol actualizado');
-            } finally { await App.verEquipo(); }
-          }) },
-          h('option', { value: 'vendedor' }, 'Vendedor'), h('option', { value: 'admin' }, 'Administrador'));
-        sel.value = m.role;
-        return h('div', { class: 'fila' }, h('span', { style: 'overflow-wrap:anywhere' }, m.email), h('div', {}, sel));
-      }),
+      miembros.map(m => h('div', { class: 'fila' }, h('span', { style: 'overflow-wrap:anywhere' }, m.email))),
       h('h3', {}, 'Invitaciones pendientes'),
       invitaciones.map(i => h('div', { class: 'fila' },
-        h('div', {}, i.email, h('br'), h('small', {}, `${i.role} · código: `), h('code', {}, i.code)),
+        h('div', {}, i.email, h('br'), h('small', {}, 'código: '), h('code', {}, i.code)),
         h('button', { type: 'button', class: 'peligro', onclick: e => App.accion(e.target, async () => {
           await App.pedir(App.db.from('invitations').delete().eq('id', i.id));
           await App.verEquipo();
@@ -1016,14 +1086,13 @@ const App = {
         e.preventDefault();
         if (!email.checkValidity() || !email.value) return App.aviso('Escribe un correo válido.', true);
         App.accion(e.submitter, async () => {
-          await App.pedir(App.db.from('invitations').insert({ email: email.value.trim().toLowerCase(), role: rol.value }));
+          await App.pedir(App.db.from('invitations').insert({ email: email.value.trim().toLowerCase() }));
           App.aviso('Invitación creada. Comparte el código con esa persona.');
           await App.verEquipo();
         });
       } },
         h('h3', {}, 'Invitar usuario nuevo'),
         h('label', {}, 'Correo', email),
-        h('label', {}, 'Rol', rol),
         h('div', { class: 'acciones' },
           h('button', { type: 'button', onclick: App.cerrarModal }, 'Cerrar'),
           h('button', { type: 'submit', class: 'primario' }, 'Crear invitación'))));
@@ -1154,8 +1223,7 @@ const App = {
     }
     App.perfil = data;
     $('#usuario-email').textContent = data.email;
-    $('#usuario-rol').textContent = data.role;
-    $('#btn-equipo').hidden = data.role !== 'admin';
+    $('#btn-equipo').hidden = false;
     $('#form-auth').reset();
     modo(false);
     mostrar('app');
